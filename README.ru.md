@@ -106,7 +106,7 @@
 
 ## Что нужно
 
-Claude Code, Python 3.9+, git, macOS или Linux (Windows — через WSL). Движки,
+Claude Code, Python 3.9+, git, macOS, Linux или Windows (нативно: Git for Windows; см. references/environment.md §16). Движки,
 Blender, ffmpeg и остальное скилл поставит сам, когда они понадобятся вашей игре.
 
 ## Лицензия

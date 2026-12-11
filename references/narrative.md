@@ -236,7 +236,8 @@ phase 10 gate.
 **Voice** is the user's decision: it is money and taste. Options by cost:
 1. **Text only plus voice "blips"** — a short sound per letter pitched to the character
    (Undertale, Animal Crossing). Cheap and cute. The default for a small game.
-2. **TTS.** `say` on macOS (`say -v <voice> -o line.aiff "…"`, a voice for the game's language) — robotic:
+2. **TTS.** `say` on macOS (`say -v <voice> -o line.aiff "…"`, a voice for the game's language; Windows — PowerShell
+   `System.Speech`, environment.md §16) — robotic:
    good for a blockout draft or for robot characters. Also — any TTS available in the
    environment; cloud services — only with the user's account. Source and terms go into the
    ASSETS.md registry.

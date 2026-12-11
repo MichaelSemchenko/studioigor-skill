@@ -19,6 +19,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 GATE = re.compile(r"^-\s+\[( |x|X)\]\s+(.*)$")
 PLACEHOLDER = re.compile(r"<[^<>\n]{2,}>")
 BASELINE = "scope-baseline.json"
@@ -54,8 +57,7 @@ def run_count(cmd: str, cwd: Path) -> tuple[int | None, str]:
     if not cmd or cmd.startswith("manual:") or PLACEHOLDER.search(cmd):
         return None, "not counted"
     try:
-        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True,
-                           text=True, timeout=120)
+        p = compat.run_shell(cmd, cwd=cwd, capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return None, "timeout"
     # grep -c prints 0 and exits with code 1 — that is an honest zero, not an error.
@@ -68,6 +70,7 @@ def run_count(cmd: str, cwd: Path) -> tuple[int | None, str]:
 
 
 def main() -> int:
+    compat.setup()
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__)
         return 0
@@ -108,7 +111,7 @@ def main() -> int:
 
     # Tamper check: a contract line that used to exist and no longer does.
     bl = run / BASELINE
-    known = json.loads(bl.read_text()).get("names", []) if bl.is_file() else []
+    known = json.loads(bl.read_text(encoding="utf-8")).get("names", []) if bl.is_file() else []
     names = [l["name"] for l in real]
     gone = [k for k in known if k not in names]
     if real and not gone:

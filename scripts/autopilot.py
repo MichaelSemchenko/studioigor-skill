@@ -4,7 +4,7 @@
 The scheduler is Claude Code's built-in CronCreate in the session where the autopilot was started
 (`--scheduler session`, the default): on schedule it tells the session to run
 `autopilot.py tick` in the background. Need to close the terminal — `--scheduler system` (launchd on
-macOS, cron on Linux). A tick holds a lock (flock) until the end, checks the limits and launches
+macOS, cron on Linux, Task Scheduler on Windows). A tick holds a lock (flock) until the end, checks the limits and launches
 a fresh lead agent: `claude -p "<tick prompt>"` in the game folder. The agent does one
 pipeline step, commits and exits. All state is on disk (.studioigor/), so
 every tick starts with `studio.py status`, not with memory.
@@ -22,13 +22,12 @@ The last line of `tick` is for the host session: `NEXT: now` (next tick right aw
 `NEXT: wait` (wait for the schedule), `NEXT: stop` (delete the CronCreate job).
 It stops by itself: the agent created .studioigor/autopilot/STOP, the goal is closed, time ran out,
 ticks ran out, 3 ticks in a row with an error or without changes to the game.
-stdlib only, macOS/Linux (Windows — via WSL). Does not push or publish: the prohibitions are
+stdlib only, macOS/Linux/Windows (platform specifics — compat.py). Does not push or publish: the prohibitions are
 in --disallowedTools.
 """
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -47,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
 sys.path.insert(0, str(HERE))
 import studio  # noqa: E402
+import compat  # noqa: E402
 
 ST = studio.ST
 AP = f"{ST}/autopilot"
@@ -58,9 +58,12 @@ GOALS = {
 }
 MODES = {"auto": "auto", "bypass": "bypassPermissions"}
 DENY = ["AskUserQuestion", "Bash(git push:*)", "Bash(sudo:*)", "Bash(gh:*)", "Bash(npm publish:*)"]
+if compat.IS_WIN:  # Claude Code on Windows also has a PowerShell tool
+    DENY += ["PowerShell(git push:*)", "PowerShell(gh:*)", "PowerShell(npm publish:*)"]
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 KEEP_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "SHELL", "DISPLAY", "WAYLAND_DISPLAY",
             "XDG_RUNTIME_DIR", "STUDIOIGOR_UC", "ANDROID_HOME", "JAVA_HOME", "ANTHROPIC_BASE_URL",
-            "CLAUDE_CONFIG_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+            "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
 SECRET_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 # internal variables of the host Claude Code session — the tick doesn't need them
 SESSION_ENV = {"CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION"}
@@ -149,19 +152,11 @@ def find_root(arg: str) -> Path:
 # ------------------------------------------------------------------ processes and lock
 
 def alive(pid) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    return compat.pid_alive(pid)
 
 
 def proc_cmd(pid) -> str:
-    if not alive(pid):
-        return ""
-    return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return compat.proc_cmdline(pid)
 
 
 def is_tick_agent(pid) -> bool:
@@ -171,22 +166,17 @@ def is_tick_agent(pid) -> bool:
 
 
 def kill_group(pid, sig=signal.SIGTERM) -> None:
-    try:
-        os.killpg(int(pid), sig)
-    except (OSError, TypeError, ValueError):
-        pass
+    compat.kill_tree(pid, force=sig == SIGKILL and sig != signal.SIGTERM)
 
 
 def try_lock(root: Path):
     d = ap_dir(root)
     d.mkdir(parents=True, exist_ok=True)
     fh = open(d / "lock", "a+")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if compat.lock_nb(fh):
         return fh
-    except OSError:
-        fh.close()
-        return None
+    fh.close()
+    return None
 
 
 def read_lock(root: Path) -> dict:
@@ -223,8 +213,9 @@ def cron_expr(every: int) -> str:
 
 def session_prompt(root: Path) -> str:
     q = shlex.quote
-    tick = " ".join(q(x) for x in [sys.executable, str(HERE / "autopilot.py"), "tick", "--root", str(root)])
-    status = " ".join(q(x) for x in [sys.executable, str(HERE / "autopilot.py"), "status", "--root", str(root)])
+    py, me, rt = compat.posix(sys.executable), compat.posix(HERE / "autopilot.py"), compat.posix(root)
+    tick = " ".join(q(x) for x in [py, me, "tick", "--root", rt])
+    status = " ".join(q(x) for x in [py, me, "status", "--root", rt])
     return (f"studioigor autopilot ({root.name}): run in the background (Bash, run_in_background: true):\n"
             f"{tick}\n"
             "When the command finishes, look at the last line of its output:\n"
@@ -247,6 +238,54 @@ def plist_path(lbl: str) -> Path:
 
 def tick_argv(root: Path) -> list[str]:
     return [sys.executable, str(HERE / "autopilot.py"), "tick", "--root", str(root), "--from-scheduler"]
+
+
+def task_name(lbl: str) -> str:
+    return "studioigor\\" + lbl
+
+
+def task_xml(root: Path, st: dict) -> str:
+    """Windows Task Scheduler: a repeating trigger every N minutes, pythonw — no console window,
+    wakes the computer, doesn't start a second copy while a tick runs. Output goes to runner.log (main())."""
+    from xml.sax.saxutils import escape
+    exe = Path(sys.executable)
+    pyw = exe.with_name("pythonw.exe")
+    argv = tick_argv(root)
+    argv[0] = str(pyw if pyw.is_file() else exe)
+    start = (datetime.now() + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    user = os.environ.get("USERNAME", "")
+    dom = os.environ.get("USERDOMAIN", "")
+    uid = f"<UserId>{escape(dom + chr(92) + user if dom else user)}</UserId>" if user else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>{escape(f"studioigor autopilot: {root}")}</Description></RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Repetition><Interval>PT{st["every"]}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author">{uid}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <WakeToRun>true</WakeToRun>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT{int(st["tick_minutes"]) + 30}M</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(argv[0])}</Command>
+      <Arguments>{escape(subprocess.list2cmdline(argv[1:]))}</Arguments>
+      <WorkingDirectory>{escape(str(root))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
 
 
 def install(root: Path, st: dict) -> str:
@@ -274,6 +313,16 @@ def install(root: Path, st: dict) -> str:
         keep = [l for l in cur.splitlines() if lbl not in l]
         p = subprocess.run(["crontab", "-"], input="\n".join(keep + [line]) + "\n", capture_output=True, text=True)
         return "" if p.returncode == 0 else f"crontab not written: {p.stderr.strip()}"
+    if kind == "schtasks":
+        xp = ap_dir(root) / "task.xml"
+        xp.parent.mkdir(parents=True, exist_ok=True)
+        xp.write_text(task_xml(root, st), encoding="utf-16")
+        p = subprocess.run(["schtasks", "/Create", "/TN", task_name(lbl), "/XML", str(xp), "/F"],
+                           capture_output=True, text=True)
+        xp.unlink(missing_ok=True)
+        if p.returncode != 0:
+            return f"schtasks /Create failed: {p.stderr.strip() or p.stdout.strip()}"
+        subprocess.run(["schtasks", "/Run", "/TN", task_name(lbl)], capture_output=True)  # first tick — now
     return ""
 
 
@@ -287,6 +336,8 @@ def uninstall(st: dict) -> None:
         if lbl in cur:
             keep = [l for l in cur.splitlines() if lbl not in l]
             subprocess.run(["crontab", "-"], input="\n".join(keep) + ("\n" if keep else ""), text=True)
+    elif kind == "schtasks" and lbl:
+        subprocess.run(["schtasks", "/Delete", "/TN", task_name(lbl), "/F"], capture_output=True)
 
 
 def installed(st: dict) -> bool:
@@ -295,15 +346,13 @@ def installed(st: dict) -> bool:
         return subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{lbl}"], capture_output=True).returncode == 0
     if kind == "cron":
         return lbl in subprocess.run(["crontab", "-l"], capture_output=True, text=True).stdout
+    if kind == "schtasks":
+        return subprocess.run(["schtasks", "/Query", "/TN", task_name(lbl)], capture_output=True).returncode == 0
     return True  # session: the CronCreate job lives in the session and can't be checked from outside
 
 
 def notify(title: str, text: str) -> None:
-    if shutil.which("osascript"):
-        subprocess.run(["osascript", "-e", f"display notification {json.dumps(text)} with title {json.dumps(title)}"],
-                       capture_output=True)
-    elif shutil.which("notify-send"):
-        subprocess.run(["notify-send", title, text], capture_output=True)
+    compat.notify(title, text)
 
 
 # ------------------------------------------------------------------ claude
@@ -368,7 +417,7 @@ def build_prompt(root: Path, st: dict) -> str:
     n = st.get("ticks", 0) + 1
     dl = parse_ts(st.get("deadline"))
     left_h = (dl - datetime.now()).total_seconds() / 3600 if dl else None
-    skill = str(SKILL)
+    skill = compat.posix(SKILL)
     lines = [
         "You are the studioigor autopilot: independent game development without the user. The user "
         "has handed you all decisions and is unavailable now. Don't ask questions, don't wait for anyone.",
@@ -391,7 +440,7 @@ def build_prompt(root: Path, st: dict) -> str:
     lines += [
         "",
         f"1. Read {skill}/SKILL.md and {skill}/references/autopilot.md — the proxy rules take precedence in this mode.",
-        f"2. python3 {skill}/scripts/studio.py status — do what it says.",
+        f"2. {compat.PY} {skill}/scripts/studio.py status — do what it says.",
         f"3. One substantive step toward the goal, in about {max(20, st['tick_minutes'] - 20)} minutes: the current "
         "phase's gates or one mechanic's cycle. The game comes first.",
         "4. At the end: studio.py commit \"…\" and studio.py note \"what was done\" \"what's next\".",
@@ -434,9 +483,9 @@ def finish(root: Path, st: dict, reason: str) -> None:
     log(root, f"| — | {datetime.now():%d.%m %H:%M} | | {phase_now(root)} | | | | STOP | {cell(reason)} |")
     auto_report(root, st, reason)
     cf = st.get("caffeinate_pid")
-    if cf and "caffeinate" in proc_cmd(cf):
+    if cf and compat.is_keep_awake(cf):
         try:
-            os.kill(int(cf), signal.SIGTERM)
+            os.kill(int(cf), signal.SIGTERM)  # on Windows os.kill terminates the process
         except OSError:
             pass
     notify("studioigor — autopilot stopped", f"{root.name}: {reason}"[:200])
@@ -471,17 +520,19 @@ def cmd_start(a) -> int:
         return 1
     sched = a.scheduler
     if sched == "system":
-        sched = "launchd" if sys.platform == "darwin" else "cron" if shutil.which("crontab") else "none"
+        sched = ("launchd" if sys.platform == "darwin" else "schtasks" if compat.IS_WIN
+                 else "cron" if shutil.which("crontab") else "none")
     if sched == "session" and (not a.hours or a.hours > 167):
         print("CronCreate lives at most 7 days — time limit set to 167 h")
         a.hours = 167
     every = norm_every(max(1, a.every))
     if every != a.every:
         print(f"cron can't express an interval of {a.every} min exactly — using {every} min")
-    if sched in ("launchd", "cron"):
-        sec = [k for k in SECRET_ENV if os.environ.get(k)]
+    if sched in ("launchd", "cron", "schtasks"):
+        # Task Scheduler gives the task the user's persistent environment (HKCU\Environment), not this shell's
+        sec = [k for k in SECRET_ENV if os.environ.get(k) and not compat.user_env_has(k)]
         if sec:
-            print(f"signed in via {', '.join(sec)}: launchd/cron won't get this variable (I don't write secrets "
+            print(f"signed in via {', '.join(sec)}: {sched} won't get this variable (I don't write secrets "
                   "into the scheduler file). Use --scheduler session or sign in to `claude` via login.")
             return 1
         home = Path.home()
@@ -538,10 +589,11 @@ def cmd_start(a) -> int:
     if err:
         print(err)
         return 1
-    if sys.platform == "darwin" and not a.no_caffeinate and shutil.which("caffeinate"):
+    if not a.no_caffeinate:
         secs = int(a.hours * 3600) if a.hours else 7 * 24 * 3600
-        st["caffeinate_pid"] = subprocess.Popen(["caffeinate", "-i", "-s", "-t", str(secs)], start_new_session=True,
-                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
+        pid = compat.keep_awake(secs)
+        if pid:
+            st["caffeinate_pid"] = pid
     save(root, st)
     log(root, f"| — | {now:%d.%m %H:%M} | | {phase_now(root)} | | | | START | goal {a.goal}, "
               f"{a.hours or '∞'} h, every {every} min, {sched}, {a.mode} |")
@@ -557,11 +609,15 @@ def cmd_start(a) -> int:
         print("-" * 60)
         print("  Don't close the session and don't work in it: CronCreate jobs fire while it is open and idle.")
     elif sched == "none":
-        print("  no scheduler: run the ticks yourself — " + " ".join(shlex.quote(x) for x in tick_argv(root)[:-1]))
+        print("  no scheduler: run the ticks yourself — "
+              + " ".join(shlex.quote(compat.posix(x) if i in (0, 1, 4) else x) for i, x in enumerate(tick_argv(root)[:-1])))
     else:
         print(f"  scheduler: {sched} ({st['label']}), every {every} min; first tick — now")
     if sys.platform == "darwin":
         print("  The Mac must be on and awake (lid open or an external monitor); caffeinate keeps it from idling")
+    elif compat.IS_WIN:
+        print("  The PC must be on and you must stay signed in to Windows (locking the screen is fine); a background "
+              "helper keeps it from sleeping. A laptop: plugged in, and closing the lid must not mean sleep")
     print(f"  watch: autopilot.py status · log {AP}/LOG.md · stop: autopilot.py stop")
     return 0
 
@@ -621,7 +677,7 @@ def run_tick(root: Path, st: dict, fh) -> int:
             print(f"tick {prev.get('tick')} is still running ({age:.0f} min, no runner)")
             print("NEXT: wait")
             return 0
-        kill_group(prev["claude_pid"], signal.SIGKILL)
+        kill_group(prev["claude_pid"], SIGKILL)
 
     n = st["ticks"] + 1
     started = datetime.now()
@@ -635,7 +691,7 @@ def run_tick(root: Path, st: dict, fh) -> int:
     try:
         with out_p.open("w") as fo, err_p.open("w") as fe:
             proc = subprocess.Popen(claude_cmd(st, prompt), cwd=root, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL,
-                                    env=run_env(st), start_new_session=True)
+                                    env=run_env(st), **compat.new_group_kwargs())
             (ap_dir(root) / "lock.json").write_text(json.dumps({
                 "runner_pid": os.getpid(), "claude_pid": proc.pid, "tick": n, "started": ts(started)}),
                 encoding="utf-8")
@@ -644,21 +700,24 @@ def run_tick(root: Path, st: dict, fh) -> int:
                 kill_group(proc.pid)
                 raise SystemExit(1)
             signal.signal(signal.SIGTERM, on_term)
-            signal.signal(signal.SIGHUP, on_term)
+            if hasattr(signal, "SIGHUP"):
+                signal.signal(signal.SIGHUP, on_term)
             if sys.platform == "darwin" and shutil.which("caffeinate"):
                 subprocess.Popen(["caffeinate", "-i", "-s", "-w", str(proc.pid)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            compat.set_awake(True)  # Windows: no sleep while this thread waits for the agent
             try:
                 rc = proc.wait(timeout=st["tick_minutes"] * 60)
             except subprocess.TimeoutExpired:
                 outcome, rc = "timeout", -1
-                for sig in (signal.SIGTERM, signal.SIGKILL):
+                for sig in (signal.SIGTERM, SIGKILL):
                     kill_group(proc.pid, sig)
                     try:
                         proc.wait(timeout=20)
                         break
                     except subprocess.TimeoutExpired:
                         continue
+        compat.set_awake(False)
         res = parse_out_text(out_p.read_text(encoding="utf-8", errors="replace"))
         err_text = err_p.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
@@ -815,7 +874,9 @@ def cmd_prompt(a) -> int:
 
 
 def main() -> int:
-    sys.stdout.reconfigure(line_buffering=True)
+    compat.setup()
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser(description="studioigor autopilot — independent development on a schedule")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default="", help="game root (searched upward by default)")
@@ -832,7 +893,7 @@ def main() -> int:
     p.add_argument("--model", default="")
     p.add_argument("--brief", default="", help="the user's brief, verbatim")
     p.add_argument("--scheduler", choices=["session", "system", "none"], default="session",
-                   help="session — this session's CronCreate; system — launchd/cron (the terminal can be closed)")
+                   help="session — this session's CronCreate; system — launchd/cron/Task Scheduler (the terminal can be closed)")
     p.add_argument("--no-caffeinate", action="store_true")
     p.add_argument("--no-preflight", action="store_true")
     p.add_argument("--prompt", default="", help=argparse.SUPPRESS)  # debug: a custom tick prompt
@@ -847,9 +908,10 @@ def main() -> int:
     p.add_argument("--cron", action="store_true")
 
     a = ap.parse_args()
-    if os.name == "nt":
-        print("the autopilot runs on macOS and Linux; on Windows — via WSL")
-        return 1
+    if sys.stdout is None:  # pythonw under Task Scheduler: no console — write to runner.log like launchd/cron
+        d = (Path(a.root) if a.root else Path.cwd()) / AP
+        d.mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(d / "runner.log", "a", encoding="utf-8", buffering=1)
     return {"start": cmd_start, "tick": cmd_tick, "status": cmd_status, "stop": cmd_stop,
             "prompt": cmd_prompt}[a.cmd](a)
 

@@ -26,7 +26,8 @@
 //       -studioScene Assets/Scenes/Gyms/DriftGym.unity -studioOut .studioigor/captures/drift \
 //       -studioPlay -studioDuration 8 -studioEvery 1 [-studioStart 0.25] [-studioFps 60]
 //   where UNITY="$(unity editors path <version>)/Contents/MacOS/Unity" or
-//   /Applications/Unity/Hub/Editor/<version>/Unity.app/Contents/MacOS/Unity
+//   /Applications/Unity/Hub/Editor/<version>/Unity.app/Contents/MacOS/Unity;
+//   Windows (Git Bash): UNITY="/c/Program Files/Unity/Hub/Editor/<version>/Editor/Unity.exe"
 //
 // Other flags: -studioAllowErrors (do not fail on Error/Exception in the log),
 // -studioTimeout 180 (seconds of real time for everything).

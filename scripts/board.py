@@ -37,6 +37,9 @@ from datetime import datetime
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 MEDIA_VIDEO = {".mp4", ".webm", ".mov", ".m4v"}
 
 
@@ -246,7 +249,7 @@ def serve(args) -> int:
     print("waiting for feedback (the \"Send\" button on the page)…" if args.until_feedback
           else "server is running; Ctrl+C — stop", flush=True)
     if args.open:
-        subprocess.run(["open", url], check=False)
+        compat.open_in_browser(url)
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
     try:
@@ -448,6 +451,7 @@ paint(); stat();
 
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="studioigor boards")
     sp = ap.add_subparsers(dest="cmd", required=True)
     b = sp.add_parser("build")

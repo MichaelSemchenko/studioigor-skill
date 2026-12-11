@@ -3,11 +3,12 @@
 Read in phase 4, once the engine is chosen. Covers: researching the best setup, "best
 setup" checklists per engine (installation, what the human does, verification), MCP in Claude Code,
 the hello project, ENV.md commands, how the agent sees the game, minimal tests, pitfalls.
+**On Windows** read §16 alongside: winget instead of brew, paths, Godot as a portable exe.
 
 **Contents:** 1. Order · 2. Research · 3. Installation rules · 4. MCP in Claude Code ·
 5. Godot · 6. Godot .NET · 7. Unity · 8. Web · 9. Unreal · 10. Defold, Bevy ·
 11. Blender (3D) and git-lfs · 12. Hello project and ENV.md · 13. How the agent sees the game ·
-14. Tests — the minimum · 15. Pitfalls
+14. Tests — the minimum · 15. Pitfalls · 16. Windows — differences
 
 ## 1. Order
 
@@ -359,3 +360,87 @@ UI tests, "pyramids" or coverage for coverage's sake: the game is checked by CAP
 | Unreal doesn't open the project / doesn't build iOS | Xcode version not on the UE list | `xcodes install <version from the UE docs>` (human: Apple ID) |
 | MCP added, no tools | the session is older than the entry | a new Claude Code session; `claude mcp list` |
 | `npm create vite .` in the project folder | asks about a non-empty folder, may delete files | scaffold in a temporary folder + `rsync --ignore-existing` |
+
+## 16. Windows — differences
+
+The sections above are written for macOS. On Windows the pipeline is the same; what changes is
+the package manager, the paths and a few tools. `envcheck.py` already prints Windows hints.
+Verified on Windows 11 with Git for Windows, Python 3.10, Godot 4.7.2.
+
+**Shell and Python.** Claude Code on Windows runs shell snippets in Git Bash (the Bash tool):
+the `bash` blocks in this skill work there as written. Python is `python` (or `py -3`):
+`python3` is usually the Microsoft Store stub that prints "Python was not found". Write paths
+with forward slashes (`C:/Users/…`) — bash eats backslashes. `studio.py` and `scope.py` run
+the `check:` / `count:` / TEST / CAPTURE commands through Git Bash, so `grep -c`, `&&` and
+pipes work; `python3` in them is replaced with `python`.
+
+| macOS step | Windows |
+|---|---|
+| `brew install …` / `--cask` | `winget install -e --id <Id>` (ids below). Per-user installs need no admin; a UAC prompt is a human step |
+| `~/.zshrc` for keys (`export X=…`) | `setx X "…"` (user environment; new terminals and Task Scheduler see it), never in the repository |
+| `sips` (resize, format) | ImageMagick `magick` (`winget install -e --id ImageMagick.ImageMagick`); not the Windows `convert.exe` — that one converts disks |
+| `lsof -nP -iTCP:8000 -sTCP:LISTEN` | `Get-NetTCPConnection -State Listen -LocalPort 8000,9500` (PowerShell) or `netstat -ano \| grep -E ':(8000\|9500\|6005) '` |
+| `open <url>` | `start <url>` (cmd) / `Start-Process <url>`; `board.py --open` does it itself |
+| `say` (TTS placeholder lines) | PowerShell `System.Speech`: `Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('line.wav'); $s.Speak('…'); $s.Dispose()` |
+| `caffeinate` (autopilot) | the autopilot keeps Windows awake itself (`SetThreadExecutionState`) |
+| launchd / cron (`autopilot.py start --scheduler system`) | Task Scheduler: task `\studioigor\<label>`, runs `pythonw` (no window), wakes the PC; `schtasks /Query /TN "studioigor\<label>"` |
+| Xcode | not available: iOS/macOS builds need a Mac |
+
+**winget ids.** Git (+ git-lfs, Git Bash) `Git.Git` · git-lfs `GitHub.GitLFS` · Node LTS
+`OpenJS.NodeJS.LTS` · ffmpeg `Gyan.FFmpeg` · yt-dlp `yt-dlp.yt-dlp` · gh `GitHub.cli` · uv
+`astral-sh.uv` · Blender `BlenderFoundation.Blender` · Godot `GodotEngine.GodotEngine` (.NET:
+`GodotEngine.GodotEngine.Mono`) · .NET SDK `Microsoft.DotNet.SDK.9` · JDK 17
+`EclipseAdoptium.Temurin.17.JDK` · Android Studio `Google.AndroidStudio` · Unity Hub
+`Unity.UnityHub` · Epic launcher `EpicGames.EpicGamesLauncher` · Visual Studio
+`Microsoft.VisualStudio.2022.Community` · Rust `Rustlang.Rustup`. Check an id with
+`winget search <name>` before installing — ids drift.
+
+**Godot.** A portable exe: `Godot_v<V>-stable_win64.exe` (window) and `…_win64_console.exe`
+(same engine, prints to the terminal — use it in TEST/CAPTURE/BUILD). `envcheck.py` finds it on
+PATH, in `GODOT_BIN`, in WinGet packages, `Program Files`, `~/Godot*`, Steam and in the project's
+`.godot/` folders. Give it the `godot` command without admin rights:
+
+```bash
+mkdir -p ~/.local/bin   # must be on PATH (Git Bash adds it; for cmd/PowerShell add it once via setx PATH)
+printf '@"%s" %%*\r\n' "C:/path/to/Godot_v4.7.2-stable_win64_console.exe" > ~/.local/bin/godot.cmd
+godot --version
+```
+
+Export templates live in `%APPDATA%\Godot\export_templates\<v>.stable`:
+
+```bash
+V=4.7.2
+TPL="$APPDATA/Godot/export_templates/${V}.stable"
+curl -L -o "$TEMP/tpl.tpz" "https://github.com/godotengine/godot/releases/download/${V}-stable/Godot_v${V}-stable_export_templates.tpz"
+mkdir -p "$TPL" && unzip -j -o "$TEMP/tpl.tpz" 'templates/*' -d "$TPL" && cat "$TPL/version.txt"
+```
+
+(no `unzip` in Git Bash → `tar -xf "$TEMP/tpl.tpz" -C "$TEMP"` and copy `templates/*`.)
+Coding-Solo/godot-mcp: `claude mcp add -s user godot -e GODOT_PATH="C:/path/to/Godot_…_console.exe" -- npx @coding-solo/godot-mcp`.
+
+**Android.** SDK at `%LOCALAPPDATA%\Android\Sdk` (Android Studio → SDK Manager, or the
+command-line tools zip). JDK 17 — Temurin; Editor Settings → Export → Android → Java SDK Path
+`C:/Program Files/Eclipse Adoptium/jdk-17…`. Licenses: `sdkmanager.bat --licenses` (human "yes").
+
+**Unity.** Hub `C:\Program Files\Unity Hub`; editors
+`C:\Program Files\Unity\Hub\Editor\<version>\Editor\Unity.exe`; `--architecture x86_64`;
+BUILD target `StandaloneWindows64 --output-path Build/Game.exe`. Smart merge:
+`U="C:/Program Files/Unity/Hub/Editor/<version>/Editor/Data/Tools/UnityYAMLMerge.exe"`.
+The `unity` CLI: the Windows installer from the Unity CLI docs (research it in phase 4).
+
+**Unreal.** Engines in `C:\Program Files\Epic Games\UE_5.x`. Instead of Xcode — Visual Studio
+2022 with "Game development with C++" and the Windows SDK version from the UE release notes
+(human: the installer GUI). Windows builds are native here; Mac/iOS builds need a Mac.
+
+**Bevy.** `winget install -e --id Rustlang.Rustup` plus the MSVC linker:
+`winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"`.
+
+**Blender.** `C:/Program Files/Blender Foundation/Blender <version>/blender.exe`:
+
+```bash
+B="/c/Program Files/Blender Foundation/Blender 4.5/blender.exe"; T=<skill>/scripts/templates/blender
+"$B" -b --factory-startup --python-exit-code 1 -P $T/example_prop.py -- --out-dir "$(mktemp -d)"
+```
+
+**Web.** Playwright browsers cache: `%LOCALAPPDATA%\ms-playwright`. WebGL in headless Chromium
+goes through ANGLE/D3D11 or SwiftShader — check that CAPTURE frames are not black.

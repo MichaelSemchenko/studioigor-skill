@@ -17,12 +17,16 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 WINNER = re.compile(r"^[ \t]*(?:\*\*)?WINNER(?:\*\*)?:[ \t]*(A|B|TIE)\b", re.I | re.M)
 GAP = re.compile(r"^[ \t]*(?:\*\*)?GAP(?:\*\*)?:[ \t]*(\S.*?)[ \t]*$", re.I | re.M)
 LENS = re.compile(r"lens:[ \t]*([^\n|—]+)", re.I)
 
 
 def main() -> int:
+    compat.setup()
     if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0

@@ -50,6 +50,7 @@ While the user is around, this takes up to 5 minutes:
    ```
    The script checks that `claude -p` works in the `auto` permission mode, and prints
    the schedule and the prompt for CronCreate. On macOS, `caffeinate` keeps the Mac from idle
+   (on Windows the runner keeps the PC awake itself)
    sleep. The `--mode bypass` mode (no permission checks) — only with the user's explicit
    consent, if `auto` is unavailable.
 6. **Scheduler — the built-in CronCreate:** call `CronCreate` with exactly the `cron` and
@@ -137,7 +138,7 @@ The user has handed over the decisions, but the game is still theirs. Decide the
 | 1 Idea | Self-interview: slots from the brief, the rest — recommended answers from `interview.md`. Pitch card in CONCEPT.md. Signature hooks: game-designer gives 8–12, the proxy takes 2 |
 | 2 Style | 3 directions, real references, a board for the report. Choose by brief and genre, by what the agent can make in this stack (Blender, procedural) and what reads on screen. ART_BIBLE right away |
 | 3 Stack | Platform — from the launch question. Engine — the one the agent handles best for this game and that installs **without sudo and logins** |
-| 4 Environment | Install without sudo: brew, an archive into `~/Applications`, local packages. Editor MCP — if it installs without a GUI login, otherwise CLI and headless. A 3D game — Blender (`brew install --cask blender`, scripts only); if it won't install — 3D without it (`assets.md` §4). Whatever needs a human — `--block` with exact instructions in REPORT |
+| 4 Environment | Install without sudo: brew, an archive into `~/Applications`, local packages (Windows: per-user winget installs, portable archives; a UAC prompt is a human step). Editor MCP — if it installs without a GUI login, otherwise CLI and headless. A 3D game — Blender (`brew install --cask blender`, scripts only); if it won't install — 3D without it (`assets.md` §4). Whatever needs a human — `--block` with exact instructions in REPORT |
 | 5 Assets | Mixamo and Tripo are unavailable (user account). Instead: CC0 animation packs (Quaternius UAL and similar), Blender, procedural 2D. The proxy approves look-dev after 1–3 gauntlet rounds on the key frame |
 | 6 Mechanics | A proxy playtest (below) instead of the user playing. Lock — after a playtest with the verdict "fun" per the fun checklist, with a `proxy` mark in the mechanic's notes |
 | 7 Vertical slice | The game-ness checklist is mandatory. Verdict "continue" or "rework", no more than 2 reworks. Don't pivot: that's the user's decision — STOP with a report |
@@ -236,6 +237,6 @@ Files: `.studioigor/autopilot/`:
   `session_id` for `claude --resume`), `runner.log`.
 
 Other schedulers, only if the user asks:
-- to close the terminal — `start --scheduler system`: launchd on macOS, cron on Linux,
+- to close the terminal — `start --scheduler system`: launchd on macOS, cron on Linux, Task Scheduler on Windows,
   removed automatically on stop;
 - no scheduler — `--scheduler none`: ticks are launched manually.

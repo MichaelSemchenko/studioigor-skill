@@ -31,6 +31,9 @@ import time
 from datetime import date, datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 sys.dont_write_bytecode = True
 SKILL = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL / "scripts" / "templates"
@@ -202,7 +205,7 @@ def engine_of(root: Path) -> str:
 
 def subst(cmd: str, root: Path) -> str | None:
     """Substitute {skill} and {engine}. None if there is nothing to substitute."""
-    cmd = cmd.replace("{skill}", str(SKILL))
+    cmd = cmd.replace("{skill}", compat.skill_str(SKILL))
     if "{engine}" in cmd:
         e = engine_of(root)
         if not e:
@@ -257,7 +260,7 @@ def gate_kind(g: dict) -> str:
 
 def run_check(cmd: str, root: Path) -> tuple[bool, str]:
     try:
-        p = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True, timeout=180)
+        p = compat.run_shell(cmd, cwd=root, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return False, "timeout"
     tail = (p.stdout + p.stderr).strip().splitlines()
@@ -441,7 +444,7 @@ def cmd_init(a) -> int:
         if dst.exists():
             kept.append(tpl.name)
             continue
-        dst.write_text(read(tpl).replace("{name}", a.name).replace("{date}", today), encoding="utf-8")
+        dst.write_text(compat.fix_cmd(read(tpl).replace("{name}", a.name).replace("{date}", today)), encoding="utf-8")
         created.append(tpl.name)
 
     notes = []
@@ -461,7 +464,7 @@ def cmd_init(a) -> int:
     cl_tpl = TEMPLATES / "project" / "CLAUDE.md"
     cl = root / "CLAUDE.md"
     if cl_tpl.is_file():
-        body = read(cl_tpl).replace("{name}", a.name).replace("{skill}", str(SKILL))
+        body = compat.fix_cmd(read(cl_tpl).replace("{name}", a.name).replace("{skill}", compat.skill_str(SKILL)))
         if not cl.exists():
             cl.write_text(body, encoding="utf-8")
             notes.append("CLAUDE.md created")
@@ -476,7 +479,8 @@ def cmd_init(a) -> int:
         n = 0
         for f in sorted(agents.glob("*.md")):
             if not (dst / f.name).exists():
-                (dst / f.name).write_text(read(f).replace("{skill}", str(SKILL)), encoding="utf-8")
+                (dst / f.name).write_text(compat.fix_cmd(read(f).replace("{skill}", compat.skill_str(SKILL))),
+                                          encoding="utf-8")
                 n += 1
         if n:
             notes.append(f"studio roles: {n} files in .claude/agents/ (available in a new session)")
@@ -489,7 +493,7 @@ def cmd_init(a) -> int:
     for n in notes:
         print(f"  {n}")
     register(a.name, root)
-    print(f"\nNext: cd {root} && python3 {Path(__file__).resolve()} status")
+    print(f"\nNext: cd {compat.skill_str(root)} && {compat.PY} {compat.skill_str(Path(__file__).resolve())} status")
     print("  (all studio.py commands find the project from the current folder; next time start claude from here)")
     if fresh_repo:
         print("Then the first commit: studio.py commit \"studioigor: project start\"")
@@ -819,7 +823,7 @@ def cmd_verify(a) -> int:
         t0 = time.time()
         print(f"{name}: {c}")
         try:
-            p = subprocess.run(c, shell=True, cwd=root, capture_output=True, text=True, timeout=900)
+            p = compat.run_shell(c, cwd=root, capture_output=True, text=True, timeout=900)
         except subprocess.TimeoutExpired:
             fails.append(f"{name}: timeout 15 min")
             continue
@@ -889,7 +893,8 @@ def cmd_gitignore(a) -> int:
     print(".gitignore block added" if add_ignore(root, e) else ".gitignore block already present")
     if a.lfs:
         if subprocess.run(["git", "lfs", "version"], capture_output=True).returncode != 0:
-            print("git-lfs is not installed: brew install git-lfs && git lfs install")
+            print("git-lfs is not installed: " + ("winget install -e --id GitHub.GitLFS" if compat.IS_WIN
+                                                    else "brew install git-lfs") + " && git lfs install")
             return 1
         ga = root / ".gitattributes"
         t = read(ga)
@@ -923,6 +928,7 @@ def cmd_commit(a) -> int:
 
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="studioigor — game project state")
     ap.add_argument("--root", default="", help="project root (searched upward by default)")
     # --root is also accepted after the subcommand; SUPPRESS does not overwrite a value given before it.

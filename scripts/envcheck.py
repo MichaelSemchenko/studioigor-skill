@@ -11,6 +11,8 @@ Usage:
 --platforms  defaults to the PLATFORMS: line in TECH.md.
 --no-claude  do not call `claude mcp list` (faster; MCP connection status unknown).
 
+macOS, Windows (winget, Program Files, %APPDATA%) and Linux (brew hints, as on macOS).
+
 Exit 0 — every REQUIRED item for the engine is present (recommended ones are only
 warnings); 1 — something required is missing; 2 — invalid arguments.
 stdlib only. Installs and changes nothing — it only looks.
@@ -28,10 +30,20 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 ENGINES = ("godot", "godot-mono", "unity", "unreal", "web", "defold", "bevy")
 HOME = Path.home()
-GODOT_TPL = HOME / "Library/Application Support/Godot/export_templates"
-PW_CACHE = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or HOME / "Library/Caches/ms-playwright")
+WIN = compat.IS_WIN
+APPDATA = Path(os.environ.get("APPDATA") or HOME / "AppData/Roaming")
+LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData/Local")
+PF = Path(os.environ.get("ProgramFiles") or "C:/Program Files")
+PF86 = Path(os.environ.get("ProgramFiles(x86)") or "C:/Program Files (x86)")
+GODOT_TPL = (APPDATA / "Godot/export_templates" if WIN
+             else HOME / "Library/Application Support/Godot/export_templates")
+PW_CACHE = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+                or (LOCALAPPDATA / "ms-playwright" if WIN else HOME / "Library/Caches/ms-playwright"))
 UNITY_ENV = {"UNITY_NO_BANNER": "1", "UNITY_NO_PAGER": "1", "UNITY_NON_INTERACTIVE": "1",
              "UNITY_NO_CONSENT_PROMPT": "1", "UNITY_NO_UPDATE_CHECK": "1"}
 PLACEHOLDER = re.compile(r"<[^<>\n]{1,80}>")
@@ -48,6 +60,30 @@ def run(cmd: list[str], timeout: float = 15, cwd: Path | None = None, env: dict 
         return p.returncode, (p.stdout + p.stderr).strip()
     except (OSError, subprocess.SubprocessError):
         return 127, ""
+
+
+def hint(mac: str, win: str) -> str:
+    """Install hint for this OS: brew on macOS/Linux, winget/manual on Windows."""
+    return win if WIN else mac
+
+
+def first_glob(*patterns) -> str | None:
+    for pat in patterns:
+        hits = sorted(glob.glob(str(pat)), reverse=True)  # newest version first
+        if hits:
+            return hits[0]
+    return None
+
+
+def port_listening(port: int) -> bool:
+    if not WIN:
+        return run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], 5)[0] == 0
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 def which(*names: str) -> str | None:
@@ -72,6 +108,11 @@ def first_line(text: str) -> str:
 
 
 def app_version(app: Path) -> str:
+    if WIN:  # an .exe: the file version from its resources
+        if not app.is_file():
+            return ""
+        ps = f"(Get-Item -LiteralPath '{str(app).replace(chr(39), chr(39) * 2)}').VersionInfo.ProductVersion"
+        return first_line(run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps], 20)[1])
     try:
         with open(app / "Contents/Info.plist", "rb") as f:
             return str(plistlib.load(f).get("CFBundleShortVersionString", ""))
@@ -81,7 +122,23 @@ def app_version(app: Path) -> str:
 
 def jdk(major: int) -> str:
     """Version of the installed JDK with the given major version, or ''. java_home -v lies when
-    JAVA_HOME is set, so we parse the full -V list and the keg-only brew formulas."""
+    JAVA_HOME is set, so we parse the full -V list and the keg-only brew formulas.
+    Windows: JAVA_HOME, java on PATH, and the usual vendor folders in Program Files."""
+    if WIN:
+        homes = [os.environ.get("JAVA_HOME", "")]
+        java = which("java")
+        if java:
+            homes.append(str(Path(java).resolve().parent.parent))
+        for vendor in ("Eclipse Adoptium", "Microsoft", "Java", "Zulu", "Amazon Corretto", "BellSoft"):
+            homes += glob.glob(str(PF / vendor / "*"))
+        homes += [str(PF / "Android/Android Studio/jbr")]
+        for h in homes:
+            if not h or not Path(h, "bin/java.exe").exists():
+                continue
+            m = re.search(r'JAVA_VERSION="(\d+)([.\d]*)', read(Path(h, "release")))
+            if m and int(m.group(1)) == major:
+                return m.group(1) + m.group(2)
+        return ""
     rc, out = run(["/usr/libexec/java_home", "-V"])
     for line in out.splitlines():
         m = re.match(r"\s*(\d+)(\.[\d.]+)?(?:_\d+)?\s", line)
@@ -215,38 +272,59 @@ def check_mcp(r: Report, servers: list[dict], label: str, pattern: str, level: s
 
 def check_common(r: Report, engine: str | None, dim: str) -> None:
     g = "General"
-    brew = which("brew")
-    r.add(g, "brew", bool(brew), REQ, ver(run([brew, "--version"])[1]) if brew else "",
-          '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
-          human=True, note="HUMAN: sudo password during install" if not brew else "")
+    if WIN:
+        wg = which("winget")
+        r.add(g, "winget", bool(wg), REQ, ver(run([wg, "--version"])[1]) if wg else "",
+              "Microsoft Store → App Installer", human=True)
+    else:
+        brew = which("brew")
+        r.add(g, "brew", bool(brew), REQ, ver(run([brew, "--version"])[1]) if brew else "",
+              '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"',
+              human=True, note="HUMAN: sudo password during install" if not brew else "")
     git = which("git")
-    r.add(g, "git", bool(git), REQ, ver(run(["git", "--version"])[1]) if git else "", "xcode-select --install")
+    r.add(g, "git", bool(git), REQ, ver(run(["git", "--version"])[1]) if git else "",
+          hint("xcode-select --install", "winget install -e --id Git.Git   (Git for Windows: git, git-lfs, Git Bash)"))
     lfs = run(["git", "lfs", "version"])[0] == 0 if git else False
     r.add(g, "git-lfs", lfs, REQ, ver(run(["git", "lfs", "version"])[1]) if lfs else "",
-          "brew install git-lfs && git lfs install")
-    r.add(g, "python3", True, REQ, sys.version.split()[0])
+          hint("brew install git-lfs && git lfs install", "winget install -e --id GitHub.GitLFS && git lfs install"))
+    if WIN:
+        bash = which("bash")
+        r.add(g, "Git Bash (bash)", bool(bash), REQ, hint="comes with Git for Windows: winget install -e --id Git.Git",
+              note="Claude Code's Bash tool and the skill's shell snippets need it")
+    r.add(g, "python3" if not WIN else "python", True, REQ, sys.version.split()[0],
+          note="on Windows call it as `python` — `python3` is usually the Microsoft Store stub" if WIN else "")
     node = which("node")
     r.add(g, "node + npm", bool(node and which("npm")), REQ if engine == "web" else REC,
-          ver(run(["node", "--version"])[1]) if node else "", "brew install node   (or nvm install --lts)")
-    for name, cmd, hint, why in (
-        ("ffmpeg", ["ffmpeg", "-version"], "brew install ffmpeg", "video, frames from clips"),
-        ("yt-dlp", ["yt-dlp", "--version"], "brew install yt-dlp", "reference frames from YouTube"),
-        ("magick (ImageMagick)", ["magick", "-version"], "brew install imagemagick", "palettes, contact sheets"),
-        ("gh", ["gh", "--version"], "brew install gh", "GitHub: releases, assets"),
+          ver(run(["node", "--version"])[1]) if node else "",
+          hint("brew install node   (or nvm install --lts)", "winget install -e --id OpenJS.NodeJS.LTS   (or nvm-windows)"))
+    for name, cmd, h, why in (
+        ("ffmpeg", ["ffmpeg", "-version"], hint("brew install ffmpeg", "winget install -e --id Gyan.FFmpeg"),
+         "video, frames from clips"),
+        ("yt-dlp", ["yt-dlp", "--version"], hint("brew install yt-dlp", "winget install -e --id yt-dlp.yt-dlp"),
+         "reference frames from YouTube"),
+        ("magick (ImageMagick)", ["magick", "-version"],
+         hint("brew install imagemagick", "winget install -e --id ImageMagick.ImageMagick"),
+         "palettes, contact sheets" + ("; on Windows also resizing (no sips)" if WIN else "")),
+        ("gh", ["gh", "--version"], hint("brew install gh", "winget install -e --id GitHub.cli"), "GitHub: releases, assets"),
     ):
         path = which(cmd[0])
-        r.add(g, name, bool(path), REC, ver(run(cmd)[1]) if path else "", hint, note=why)
-    blender = which("blender") or ("/Applications/Blender.app/Contents/MacOS/Blender"
-                                   if Path("/Applications/Blender.app").exists() else None)
+        r.add(g, name, bool(path), REC, ver(run(cmd)[1]) if path else "", h, note=why)
+    if WIN:
+        blender = which("blender") or first_glob(PF / "Blender Foundation/Blender*/blender.exe",
+                                                 PF86 / "Steam/steamapps/common/Blender/blender.exe")
+    else:
+        blender = which("blender") or ("/Applications/Blender.app/Contents/MacOS/Blender"
+                                       if Path("/Applications/Blender.app").exists() else None)
+    blender_hint = hint("brew install --cask blender", "winget install -e --id BlenderFoundation.Blender")
     b_ver = ver(first_line(run([blender, "--version"], 20)[1])) if blender else ""
     if dim == "3d":      # 3D models are made by Python scripts in Blender -b; no MCP needed
-        r.add(g, "Blender", bool(blender), REC, b_ver, "brew install --cask blender",
+        r.add(g, "Blender", bool(blender), REC, b_ver, blender_hint,
               note="3D: models via Python scripts; if the user declined — assets.md §4")
     elif dim == "2d":    # procedural and generators by default; Blender only if the asset strategy asks
         if blender:
             r.add(g, "Blender", True, REC, b_ver, note="2D: only for 3D→2D renders, if the style needs them")
     else:
-        r.add(g, "Blender", bool(blender), REC, b_ver, "brew install --cask blender",
+        r.add(g, "Blender", bool(blender), REC, b_ver, blender_hint,
               note="recommended for 3D; set DIMENSION in TECH.md")
 
 
@@ -274,6 +352,23 @@ def godot_binary(mono: bool) -> tuple[str | None, str]:
     on_path = which(*names)
     if on_path:
         return on_path, "PATH"
+    if os.environ.get("GODOT_BIN") and Path(os.environ["GODOT_BIN"]).is_file():
+        return os.environ["GODOT_BIN"], "GODOT_BIN"
+    if WIN:
+        # Godot on Windows is a portable exe; the _console variant prints to the terminal
+        kind = "*mono*" if mono else "*"
+        for base in (LOCALAPPDATA / "Microsoft/WinGet/Packages/GodotEngine.GodotEngine*/**", PF / "Godot*/**",
+                     HOME / "Godot*/**", HOME / "Desktop", HOME / "Downloads", Path.cwd() / "**/.godot/**"):
+            for variant in ("_console.exe", ".exe"):
+                for hit in sorted(glob.glob(str(base / f"Godot_v{kind}win64{variant}"), recursive=True), reverse=True):
+                    if ("mono" in hit.lower()) == mono:
+                        return hit, str(Path(hit).parent)
+        steam = PF86 / "Steam/steamapps/common/Godot Engine"
+        if not mono and steam.is_dir():
+            hit = first_glob(steam / "godot*.exe")
+            if hit:
+                return hit, "Steam"
+        return None, ""
     apps = sorted(glob.glob("/Applications/Godot*.app") + glob.glob(str(HOME / "Applications/Godot*.app")))
     apps = [a for a in apps if ("mono" in a.lower()) == mono]
     for a in apps:
@@ -295,21 +390,32 @@ def check_godot(r: Report, mono: bool, project: Path, platforms: list[str], want
     m = re.match(r"^(\d+\.\d+(?:\.\d+)?)\.([a-z]+\d*)", gv)
     short = f"{m.group(1)}.{m.group(2)}" if m else ""          # 4.6.1.stable → templates folder
     num = m.group(1) if m else ""
-    r.add(g, "Godot .NET" if mono else "Godot", bool(binp), REQ, short or gv, f"brew install --cask {cask}",
+    wg_id = "GodotEngine.GodotEngine.Mono" if mono else "GodotEngine.GodotEngine"
+    r.add(g, "Godot .NET" if mono else "Godot", bool(binp), REQ, short or gv,
+          hint(f"brew install --cask {cask}", f"winget install -e --id {wg_id}   (or the zip from godotengine.org)"),
           note=where if binp else "")
     on_path = which(*(("godot-mono",) if mono else ("godot",)))
-    app_bin = binp if binp and binp.endswith("Contents/MacOS/Godot") else "/Applications/Godot.app/Contents/MacOS/Godot"
-    r.add(g, f"`{cask}` on PATH", bool(on_path), REQ, hint=f"ln -sf '{app_bin}' /opt/homebrew/bin/{cask}"
-          if binp else f"brew install --cask {cask}   (creates /opt/homebrew/bin/{cask})")
+    if WIN:
+        shim = HOME / ".local/bin" / f"{cask}.cmd"
+        path_hint = (f"a shim on PATH: Set-Content -Encoding ascii '{shim}' '@\"{binp}\" %*'   "
+                     f"(folder {shim.parent} must be on PATH), or set GODOT_BIN" if binp
+                     else f"winget install -e --id {wg_id}   (adds the command), or set GODOT_BIN to the exe")
+    else:
+        app_bin = binp if binp and binp.endswith("Contents/MacOS/Godot") else "/Applications/Godot.app/Contents/MacOS/Godot"
+        path_hint = (f"ln -sf '{app_bin}' /opt/homebrew/bin/{cask}" if binp
+                     else f"brew install --cask {cask}   (creates /opt/homebrew/bin/{cask})")
+    r.add(g, f"`{cask}` on PATH", bool(on_path), REQ, hint=path_hint)
     if want_ver and num:
         r.add(g, f"version as in TECH.md ({want_ver})", num.startswith(want_ver) or want_ver.startswith(num), REQ,
-              num, f"brew upgrade --cask {cask}   (or download {want_ver} from godotengine.org)")
+              num, hint(f"brew upgrade --cask {cask}", f"winget upgrade -e --id {wg_id}")
+              + f"   (or download {want_ver} from godotengine.org)")
     if mono:
         dn = which("dotnet")
         dv = ver(run(["dotnet", "--version"])[1]) if dn else ""
         need = (9, 0) if "android" in platforms else (8, 0)
         r.add(g, f".NET SDK >= {need[0]}", bool(dv) and vtuple(dv)[:2] >= need, REQ, dv,
-              "brew install dotnet   (or dotnet-install.sh --channel 9.0 into ~/.dotnet)",
+              hint("brew install dotnet   (or dotnet-install.sh --channel 9.0 into ~/.dotnet)",
+                   "winget install -e --id Microsoft.DotNet.SDK.9"),
               note="Android export of C# requires .NET 9+" if "android" in platforms else "")
         if "web" in platforms:
             r.add(g, "C# and Web", False, REQ, hint="pick godot (GDScript) or drop web from the platforms",
@@ -349,7 +455,8 @@ def check_godot(r: Report, mono: bool, project: Path, platforms: list[str], want
                       note="a bare http://…:8000/mcp is the v3 format; addon v4 (Godot 4.7+) needs godot-ai attach")
             if num and vtuple(num) < (4, 7):
                 r.add("Agent integrations", "godot-ai v4 requires Godot 4.7+", False, REC, num,
-                      f"brew install --cask {cask} (4.7+), then update the addon in the project")
+                      hint(f"brew install --cask {cask}", f"winget upgrade -e --id {wg_id}")
+                      + " (4.7+), then update the addon in the project")
     skills = [s for s in claude_skills(project) + claude_plugins() if "godot" in s.lower()]
     r.add("Agent integrations", "Claude Code skills/plugin for Godot", bool(skills), REC,
           ", ".join(skills)[:60], "there is no official plugin — look for one in the phase 4 research (plugin marketplaces, GitHub)")
@@ -364,24 +471,32 @@ def check_godot(r: Report, mono: bool, project: Path, platforms: list[str], want
     r.add(gq, "GUT or gdUnit4 in addons/", bool(tf) if has_proj else None, REQ, ", ".join(tf),
           "GUT of the same minor version as Godot: github.com/bitwes/Gut/releases → addons/gut",
           note="" if has_proj else "checked once project.godot exists")
-    rc, _ = run(["lsof", "-nP", "-iTCP:6005", "-sTCP:LISTEN"], 5)
-    r.add(gq, "GDScript LSP (editor, tcp 6005)", rc == 0, REC,
+    lsp = port_listening(6005)
+    r.add(gq, "GDScript LSP (editor, tcp 6005)", lsp, REC,
           hint="the LSP lives in the open Godot editor; without it, check with godot --headless --import",
-          note="the editor is not listening on 6005 right now" if rc != 0 else "")
+          note="the editor is not listening on 6005 right now" if not lsp else "")
 
 
 def check_mobile(r: Report, platforms: list[str], jdk_major: str) -> None:
     ge = "Export"
     if "android" in platforms:
-        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or str(HOME / "Library/Android/sdk")
+        sdk = (os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+               or str(LOCALAPPDATA / "Android/Sdk" if WIN else HOME / "Library/Android/sdk"))
         ok = Path(sdk, "platform-tools").is_dir() and Path(sdk, "build-tools").is_dir()
         r.add(ge, "Android SDK", ok, REQ, "present" if ok else "",
-              "brew install --cask android-commandlinetools && sdkmanager 'platform-tools' "
-              "'build-tools;35.0.1' 'platforms;android-36'", human=True,
+              hint("brew install --cask android-commandlinetools && sdkmanager 'platform-tools' "
+                   "'build-tools;35.0.1' 'platforms;android-36'",
+                   "winget install -e --id Google.AndroidStudio (SDK Manager), or the command-line tools zip → "
+                   f"{LOCALAPPDATA / 'Android/Sdk'}; then sdkmanager \"platform-tools\" \"build-tools;35.0.1\" "
+                   "\"platforms;android-36\""), human=True,
               note="HUMAN: accept the SDK licenses" if not ok else sdk)
         jv = jdk(int(jdk_major))
-        r.add(ge, f"JDK {jdk_major}", bool(jv), REQ, jv, f"brew install openjdk@{jdk_major}")
-    if "ios" in platforms:
+        r.add(ge, f"JDK {jdk_major}", bool(jv), REQ, jv,
+              hint(f"brew install openjdk@{jdk_major}", f"winget install -e --id EclipseAdoptium.Temurin.{jdk_major}.JDK"))
+    if "ios" in platforms and WIN:
+        r.add(ge, "iOS build", False, REQ, hint="iOS builds and signing need a Mac with Xcode",
+              note="not possible on Windows: drop iOS or build it on a Mac / cloud Mac", human=True)
+    elif "ios" in platforms:
         rc, out = run(["xcodebuild", "-version"])
         r.add(ge, "Xcode (full)", rc == 0 and "Xcode" in out, REQ, ver(out),
               "App Store → Xcode, then sudo xcodebuild -license accept", human=True,
@@ -393,13 +508,17 @@ def check_mobile(r: Report, platforms: list[str], jdk_major: str) -> None:
 def check_unity(r: Report, project: Path, platforms: list[str], want_ver: str,
                 servers: list[dict], probed: bool) -> None:
     g = "Engine"
-    cli = which("unity") or (str(HOME / ".unity/bin/unity") if (HOME / ".unity/bin/unity").exists() else None)
+    cli = which("unity") or first_glob(HOME / ".unity/bin/unity", HOME / ".unity/bin/unity.exe",
+                                       LOCALAPPDATA / "Unity/bin/unity.exe")
     r.add(g, "Unity CLI (`unity`)", bool(cli), REQ, first_line(run([cli, "--version"], env=UNITY_ENV)[1]) if cli else "",
-          "brew install --cask unity-cli   (or curl -fsSL https://public-cdn.cloud.unity3d.com/hub/prod/cli/"
-          "install.sh | UNITY_CLI_CHANNEL=beta bash)")
-    hub = Path("/Applications/Unity Hub.app")
-    r.add(g, "Unity Hub", hub.exists(), REC, app_version(hub), "brew install --cask unity-hub",
+          hint("brew install --cask unity-cli   (or curl -fsSL https://public-cdn.cloud.unity3d.com/hub/prod/cli/"
+               "install.sh | UNITY_CLI_CHANNEL=beta bash)",
+               "the Windows installer of the Unity CLI (docs.unity.com → Unity CLI); see references/environment.md"))
+    hub = (PF / "Unity Hub/Unity Hub.exe") if WIN else Path("/Applications/Unity Hub.app")
+    r.add(g, "Unity Hub", hub.exists(), REC, app_version(hub),
+          hint("brew install --cask unity-hub", "winget install -e --id Unity.UnityHub"),
           note="the Hub CLI is deprecated; do everything via `unity`")
+    arch = "x86_64" if WIN else "arm64"
     editors: list[dict] = []
     if cli:
         rc, out = run([cli, "editors", "--installed", "--format", "json"], 30, env=UNITY_ENV)
@@ -408,18 +527,20 @@ def check_unity(r: Report, project: Path, platforms: list[str], want_ver: str,
         except (json.JSONDecodeError, ValueError):
             editors = []
     if not editors:
-        for p in sorted(glob.glob("/Applications/Unity/Hub/Editor/*/Unity.app")):
-            editors.append({"version": Path(p).parent.name, "modules": ""})
+        pat = str(PF / "Unity/Hub/Editor/*/Editor/Unity.exe") if WIN else "/Applications/Unity/Hub/Editor/*/Unity.app"
+        for p in sorted(glob.glob(pat)):
+            editors.append({"version": Path(p).parent.name if not WIN else Path(p).parent.parent.name, "modules": ""})
     vers = [e.get("version", "") for e in editors]
     r.add(g, "Unity 6 editor", any(v.startswith("6000") for v in vers), REQ, ", ".join(vers)[:60],
-          "unity install lts --architecture arm64 -m webgl -m android -m ios --child-modules --yes --accept-eula",
+          f"unity install lts --architecture {arch} -m webgl -m android" + ("" if WIN else " -m ios")
+          + " --child-modules --yes --accept-eula",
           human=True, note="HUMAN: accept the EULA" if not vers else "")
     pv = re.search(r"m_EditorVersion:\s*(\S+)", read(project / "ProjectSettings/ProjectVersion.txt"))
     need_ver = pv.group(1) if pv else want_ver
     latest6 = sorted((v for v in vers if v.startswith("6000")), key=vtuple)[-1:] or [""]
     if need_ver:
         r.add(g, f"project version {need_ver} installed", any(v.startswith(need_ver) for v in vers), REQ,
-              hint=f"unity install {need_ver} --architecture arm64 --yes --accept-eula")
+              hint=f"unity install {need_ver} --architecture {arch} --yes --accept-eula")
     if cli:
         rc, out = run([cli, "license", "status", "--format", "json"], 30, env=UNITY_ENV)
         active = '"active": true' in out
@@ -463,31 +584,51 @@ def check_unity(r: Report, project: Path, platforms: list[str], want_ver: str,
     rc, out = run(["git", "config", "--get", "merge.unityyamlmerge.driver"], cwd=project if project.is_dir() else None)
     r.add(gq, "git smart merge (UnityYAMLMerge)", rc == 0 and bool(out), REC,
           hint="git config merge.unityyamlmerge.name 'Unity SmartMerge' && git config merge.unityyamlmerge.driver "
-               "\"'<Unity.app>/Contents/Helpers/UnityYAMLMerge' merge -p %O %B %A %A\" + in .gitattributes: "
-               "*.unity *.prefab *.asset merge=unityyamlmerge")
+               + ("\"'<Unity.app>/Contents/Helpers/UnityYAMLMerge' merge -p %O %B %A %A\"" if not WIN else
+                  "\"'C:/Program Files/Unity/Hub/Editor/<version>/Editor/Data/Tools/UnityYAMLMerge.exe' "
+                  "merge -p %O %B %A %A\"")
+               + " + in .gitattributes: *.unity *.prefab *.asset merge=unityyamlmerge")
 
 
 # ------------------------------------------------------------------ Unreal
 
 def check_unreal(r: Report, platforms: list[str], want_ver: str, servers: list[dict], probed: bool) -> None:
     g = "Engine"
-    launcher = Path("/Applications/Epic Games Launcher.app")
+    launcher = (PF86 / "Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe" if WIN
+                else Path("/Applications/Epic Games Launcher.app"))
     r.add(g, "Epic Games Launcher", launcher.exists(), REQ, app_version(launcher),
-          "brew install --cask epic-games", human=True, note="HUMAN: sign in to the Epic account")
-    ues = sorted(glob.glob("/Users/Shared/Epic Games/UE_*") + glob.glob(str(HOME / "Epic Games/UE_*")))
+          hint("brew install --cask epic-games", "winget install -e --id EpicGames.EpicGamesLauncher"),
+          human=True, note="HUMAN: sign in to the Epic account")
+    if WIN:
+        ues = sorted(glob.glob(str(PF / "Epic Games/UE_*")) + glob.glob(str(HOME / "Epic Games/UE_*")))
+    else:
+        ues = sorted(glob.glob("/Users/Shared/Epic Games/UE_*") + glob.glob(str(HOME / "Epic Games/UE_*")))
     r.add(g, "Unreal Engine 5", bool(ues), REQ, ", ".join(Path(u).name for u in ues),
           "Epic Games Launcher → Unreal Engine → Library → + → version → Install", human=True,
           note="HUMAN: install only via the launcher GUI, 40–100+ GB")
     if want_ver and ues:
         r.add(g, f"version as in TECH.md ({want_ver})", any(want_ver in u for u in ues), REQ,
               hint="install this version in the launcher")
-    rc, out = run(["xcodebuild", "-version"])
-    r.add(g, "Xcode (full)", rc == 0 and "Xcode" in out, REQ, ver(out),
-          "brew install xcodes && xcodes install <version from the UE requirements>", human=True,
-          note="match the Xcode version to the UE requirements (research/environment.md)")
+    if WIN:
+        vswhere = PF86 / "Microsoft Visual Studio/Installer/vswhere.exe"
+        rc, out = run([str(vswhere), "-latest", "-products", "*", "-requires",
+                       "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "catalog_productDisplayVersion"]) \
+            if vswhere.exists() else (1, "")
+        r.add(g, "Visual Studio 2022 + C++ (game development with C++)", rc == 0 and bool(out.strip()), REQ, ver(out),
+              "winget install -e --id Microsoft.VisualStudio.2022.Community, then in the installer: "
+              "Game development with C++ + the Windows SDK from the UE requirements", human=True,
+              note="match the VS / SDK versions to the UE requirements (research/environment.md)")
+    else:
+        rc, out = run(["xcodebuild", "-version"])
+        r.add(g, "Xcode (full)", rc == 0 and "Xcode" in out, REQ, ver(out),
+              "brew install xcodes && xcodes install <version from the UE requirements>", human=True,
+              note="match the Xcode version to the UE requirements (research/environment.md)")
     free = shutil.disk_usage(str(HOME)).free // 2**30
     r.add(g, "free disk space >= 100 GB", free >= 100, REC, f"{free} GB", "free up space")
-    if "windows" in platforms:
+    if WIN and ("mac" in platforms or "ios" in platforms):
+        r.add("Export", "Mac/iOS build from Windows", False, REC, hint="a Mac is needed to build for macOS/iOS",
+              note="UE does not build Apple platforms on Windows")
+    if "windows" in platforms and not WIN:
         r.add("Export", "Windows build from a Mac", False, REC, hint="a Windows PC is needed to build for Windows",
               note="UE does not build Windows on macOS")
     check_mcp(r, servers, "Unreal MCP", r"unreal", REC,
@@ -502,7 +643,7 @@ def check_web(r: Report, project: Path, servers: list[dict], probed: bool) -> No
     g = "Engine"
     nv = ver(run(["node", "--version"])[1]) if which("node") else ""
     r.add(g, "node >= 20.19 (Vite 8)", bool(nv) and vtuple(nv) >= (20, 19), REQ, nv,
-          "brew install node   (or nvm install --lts)")
+          hint("brew install node   (or nvm install --lts)", "winget install -e --id OpenJS.NodeJS.LTS   (or nvm-windows)"))
     r.add(g, "npx", bool(which("npx")), REQ, hint="comes with npm")
     pkg = {}
     try:
@@ -551,10 +692,18 @@ def check_web(r: Report, project: Path, servers: list[dict], probed: bool) -> No
 
 def check_defold(r: Report, project: Path, platforms: list[str], servers: list[dict], probed: bool) -> None:
     g = "Engine"
-    app = Path("/Applications/Defold.app")
-    r.add(g, "Defold", app.exists(), REQ, app_version(app), "brew install --cask defold")
+    if WIN:
+        found = which("Defold") or first_glob(LOCALAPPDATA / "Programs/Defold/Defold.exe", PF / "Defold/Defold.exe",
+                                              HOME / "Defold/Defold.exe", HOME / "Downloads/Defold*/Defold.exe")
+        app = Path(found) if found else PF / "Defold/Defold.exe"
+    else:
+        app = Path("/Applications/Defold.app")
+    r.add(g, "Defold", app.exists(), REQ, app_version(app),
+          hint("brew install --cask defold", "download Defold-x86_64-win32.zip from defold.com and unpack it, e.g. into "
+               f"{LOCALAPPDATA / 'Programs/Defold'}"))
     jv = jdk(25)
-    r.add(g, "JDK 25 (for bob.jar)", bool(jv), REQ, jv, "brew install openjdk@25",
+    r.add(g, "JDK 25 (for bob.jar)", bool(jv), REQ, jv,
+          hint("brew install openjdk@25", "winget install -e --id EclipseAdoptium.Temurin.25.JDK"),
           note="the editor ships its own JDK; 25 is needed for bob.jar from the CLI")
     bobs = [p for p in (project / "bob.jar", project / "tools/bob.jar", HOME / ".local/share/defold/bob.jar") if p.exists()]
     r.add(g, "bob.jar (CLI build)", bool(bobs), REQ, str(bobs[0]) if bobs else "",
@@ -570,9 +719,19 @@ def check_bevy(r: Report, platforms: list[str], servers: list[dict], probed: boo
     g = "Engine"
     for name, cmd in (("cargo", ["cargo", "--version"]), ("rustc", ["rustc", "--version"])):
         r.add(g, name, bool(which(name)), REQ, ver(run(cmd)[1]) if which(name) else "",
-              "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y")
+              hint("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y",
+                   "winget install -e --id Rustlang.Rustup"))
     ru = which("rustup")
-    r.add(g, "rustup", bool(ru), REC, ver(run(["rustup", "--version"])[1]) if ru else "", "brew install rustup")
+    r.add(g, "rustup", bool(ru), REC, ver(run(["rustup", "--version"])[1]) if ru else "",
+          hint("brew install rustup", "winget install -e --id Rustlang.Rustup"))
+    if WIN:
+        vswhere = PF86 / "Microsoft Visual Studio/Installer/vswhere.exe"
+        rc, out = run([str(vswhere), "-latest", "-products", "*", "-requires",
+                       "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"]) \
+            if vswhere.exists() else (1, "")
+        r.add(g, "MSVC build tools (link.exe for Rust)", rc == 0 and bool(out.strip()), REQ,
+              hint="winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "
+                   "\"--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"")
     if "web" in platforms:
         rc, out = run(["rustup", "target", "list", "--installed"]) if ru else (1, "")
         r.add("Export", "wasm32-unknown-unknown target", "wasm32-unknown-unknown" in out, REQ,
@@ -624,6 +783,7 @@ def print_table(r: Report, engine: str | None, src: str, dim: str, platforms: li
 
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="studioigor environment check")
     ap.add_argument("--engine", choices=ENGINES)
     ap.add_argument("--dimension", choices=("2d", "3d"), type=str.lower)

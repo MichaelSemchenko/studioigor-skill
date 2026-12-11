@@ -227,7 +227,7 @@ Rules:
   accounts — into BLOCKED.
 - Don't push. Commit only in your branch: git add -A && git commit -m "<role>: <what>".
 - No MCP (mcp__blender-mcp__*, the engine editor) and no subagents of your own. Blender —
-  only /Applications/Blender.app/Contents/MacOS/Blender -b -P <script>.
+  only /Applications/Blender.app/Contents/MacOS/Blender -b -P <script> (Windows: blender.exe -b -P <script>).
 - Before "done", run CAPTURE and look at the frame (Read PNG).
 Return strictly per the contract:
 <the block from §9>

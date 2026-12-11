@@ -10,7 +10,7 @@ Usage:
   ab.py --round .studioigor/gauntlet/<target>/rounds/03 --ref <bar file> --cand <our frame>
         [--shrink 1000] [--squint]
 
-stdlib only; images are matched with sips (macOS) or magick, if available.
+stdlib only; images are matched with sips (macOS) or magick (Windows/Linux), if available.
 """
 from __future__ import annotations
 
@@ -21,6 +21,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".heic"}
 
@@ -45,7 +48,8 @@ def to_png(src: Path, dst: Path, size: int | None) -> Path:
 
 def dims(p: Path) -> tuple[int, int] | None:
     if not tool("sips"):
-        return None
+        w, h = compat.image_size(p)
+        return (w, h) if w and h else None
     out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(p)],
                          capture_output=True, text=True).stdout
     try:
@@ -57,6 +61,7 @@ def dims(p: Path) -> tuple[int, int] | None:
 
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="Blind pair for a gauntlet round")
     ap.add_argument("--round", required=True, help="round folder, e.g. .studioigor/gauntlet/lookdev/rounds/03")
     ap.add_argument("--ref", required=True, help="the bar")
@@ -81,10 +86,11 @@ def main() -> int:
     for letter, (role, src) in zip("AB", sides):
         if src.suffix.lower() in IMAGE_EXTS:
             written[letter] = to_png(src, ab / letter, a.shrink or None)
-            if a.squint and tool("sips"):
+            if a.squint and (tool("sips") or tool("magick")):
                 sq = ab / f"{letter}.squint.png"
-                subprocess.run(["sips", "-Z", "128", str(written[letter]), "--out", str(sq)],
-                               check=True, capture_output=True)
+                cmd = (["sips", "-Z", "128", str(written[letter]), "--out", str(sq)] if tool("sips")
+                       else ["magick", str(written[letter]), "-resize", "128x128>", str(sq)])
+                subprocess.run(cmd, check=True, capture_output=True)
         else:
             written[letter] = ab / f"{letter}{src.suffix}"
             shutil.copyfile(src, written[letter])

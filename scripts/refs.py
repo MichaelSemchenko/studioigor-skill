@@ -32,13 +32,12 @@ Commands:
   lospec <slug> --out DIR           palette from Lospec (pixel art)
 
 The images are a private moodboard: not for the build, not for publishing (they are in .gitignore).
-stdlib only; external: sips, magick, yt-dlp, ffmpeg — if present.
+stdlib only; external: sips (macOS), magick, yt-dlp, ffmpeg — if present. On Windows resizing needs magick.
 """
 from __future__ import annotations
 
 import argparse
 import colorsys
-import fcntl
 import hashlib
 import html
 import json
@@ -56,6 +55,9 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
 
 UA = os.environ.get("STUDIOIGOR_UA") or \
     "studioigor-refs/1.0 (personal game-dev moodboard; low volume; python-urllib)"
@@ -88,7 +90,7 @@ def throttle(name: str, limit: int, window: float) -> None:
     """Machine-wide request counter (parallel subagents are counted too)."""
     state = Path(tempfile.gettempdir()) / f"studioigor-throttle-{name}.json"
     with open(_lock_path("throttle-" + name), "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        compat.lock_wait(lk)
         try:
             stamps = json.loads(state.read_text())
         except (OSError, ValueError):
@@ -293,7 +295,7 @@ class RefSet:
     def update(self, fn) -> None:
         """Re-read → modify → save under a lock (parallel runs into the same set)."""
         with open(_lock_path(str(self.path.resolve())), "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+            compat.lock_wait(lk)
             self.data = self._load()
             fn(self.data)
             self.save()
@@ -1115,6 +1117,7 @@ def cmd_lospec(a) -> int:
 # ----------------------------------------------------------------- CLI
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="studioigor references → refs/<set>/sources.json")
     sp = ap.add_subparsers(dest="cmd", required=True)
 

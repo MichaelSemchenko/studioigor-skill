@@ -110,6 +110,7 @@ asset made in 10 minutes in the target style: the user compares what they will s
    (KayKit, Poly Pizza, your own trial) — headless render:
    ```bash
    B=/Applications/Blender.app/Contents/MacOS/Blender; T=<skill>/scripts/templates/blender
+   # Windows: B="/c/Program Files/Blender Foundation/Blender <version>/blender.exe" (then quote "$B")
    $B -b --factory-startup -P $T/preview.py -- --glb a.glb --glb b.glb --out .studioigor/boards/packs/media --size 512
    ```
 2. `board.json` in `.studioigor/boards/packs/`: option = pack, `media` — 3–6 previews, `tags` —
@@ -148,7 +149,7 @@ will loop them.
 
 **Tripo** (realistic or complex organic models, generation from a concept). The user:
 account → platform.tripo3d.ai → API Keys → buy credits (separate from the web subscription) →
-`export TRIPO_API_KEY=…` in `~/.zshrc` (not in the repository). Then you do everything via API v3:
+`export TRIPO_API_KEY=…` in `~/.zshrc` (Windows: `setx TRIPO_API_KEY …`, new terminal; not in the repository). Then you do everything via API v3:
 generation (P1.0 and Smart Low-poly) → rig-check (free) → rig with the Mixamo spec (25
 credits) → retarget presets (10 per clip) → GLB. Price: 1 credit = $0.01; a textured character with a rig and 5 clips — about 105 credits
 (~$1.05). The no-API path — studio.tripo3d.ai in the browser (free tier: models are public,
@@ -245,7 +246,7 @@ mini-rounds per `references/gauntlet.md`. **A realistic character** — via Trip
   — `magick in.png -dither None -remap palette.png out.png` (palette from Lospec or from ART_BIBLE).
   Runtime generation works too: Godot `Image`, `NoiseTexture2D`, `FastNoiseLite`; three.js
   `CanvasTexture`, `DataTexture`. A shader (toon ramp, triplanar, dissolve) is often better than a texture.
-- **Pixel art — Aseprite CLI** (`A=/Applications/Aseprite.app/Contents/MacOS/aseprite`): sheet —
+- **Pixel art — Aseprite CLI** (`A=/Applications/Aseprite.app/Contents/MacOS/aseprite`; Windows: `A="/c/Program Files/Aseprite/Aseprite.exe"` or the Steam folder): sheet —
   `$A -b hero.aseprite --sheet hero.png --data hero.json --format json-array --sheet-type packed --list-tags --trim-sprite`;
   atlas — `$A -b *.png --sheet atlas.png --data atlas.json --sheet-pack`; `--scale 4`;
   automation — `--script gen.lua`. Nearest filtering, integer scale. Frame grids —

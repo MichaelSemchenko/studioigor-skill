@@ -11,6 +11,11 @@ style, stack, environment, assets, mechanics one by one, vertical slice, content
 release — and every step ends with the user seeing the result and making a decision. Never
 try to make "the whole game" in one pass: that produces something nobody asked for.
 
+**Windows.** The skill runs on Windows too: run its commands in Git Bash (the Bash tool),
+call Python as `python` wherever this skill says `python3` (`python3` there is usually the
+Microsoft Store stub), write paths with forward slashes, use winget instead of brew. Platform
+differences — `references/environment.md` §16.
+
 ## Core rules
 
 1. **The game comes first.** Most effort and tokens go into the game itself: gameplay, feel,
@@ -194,7 +199,7 @@ Read: `references/stack.md`.
 Read: `references/environment.md`.
 
 1. Research the best setup for this engine today → `research/environment.md`.
-2. `envcheck.py --engine <engine>` shows what is missing. Install everything yourself: brew,
+2. `envcheck.py --engine <engine>` shows what is missing. Install everything yourself: brew (winget on Windows),
    engine CLI, export modules, MCP (`claude mcp add …`), plugins and skills, LSP, linter,
    test framework. **A 3D game gets Blender** (recommended, driven by Python scripts, no
    MCP): name it in the install list with one line on why. If the user declines, record it

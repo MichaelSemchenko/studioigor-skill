@@ -21,7 +21,9 @@ not the goal.
 4. Techniques: `{skill}/references/assets.md`.
 
 ## Blender — headless only
-- `/Applications/Blender.app/Contents/MacOS/Blender -b -P <script.py> -- <arguments>`.
+- `<blender> -b -P <script.py> -- <arguments>`, where `<blender>` is `blender` on PATH, or
+  macOS: `/Applications/Blender.app/Contents/MacOS/Blender`;
+  Windows: `"C:/Program Files/Blender Foundation/Blender <version>/blender.exe"`.
   Live Blender via blender-mcp belongs to the lead: there is one instance, and it is closed to
   you on purpose.
 - Templates: `{skill}/scripts/templates/blender/` (GLB export, preview,

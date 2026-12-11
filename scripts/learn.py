@@ -39,6 +39,9 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat  # noqa: E402
+
 UC = Path(os.environ.get("STUDIOIGOR_UC") or Path(__file__).resolve().parent.parent / "user-choices")
 DIRS = ("proposals", "accepted", "rejected")
 RADAR_DAYS = 30
@@ -359,6 +362,7 @@ def cmd_radar(a) -> int:
 
 
 def main() -> int:
+    compat.setup()
     ap = argparse.ArgumentParser(description="studioigor — learned items in user-choices/")
     ap.add_argument("--root", default="", help="game root for preferences (searched upward by default)")
     # --root is also accepted after the subcommand; SUPPRESS does not overwrite a value given before it.
